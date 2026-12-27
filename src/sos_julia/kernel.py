@@ -3,6 +3,7 @@
 # Copyright (c) Bo Peng and the University of Texas MD Anderson Cancer Center
 # Distributed under the terms of the 3-clause BSD License.
 
+import re
 import tempfile
 from collections.abc import Sequence
 
@@ -66,7 +67,8 @@ function __julia_py_repr_complex_1(obj)
   return "complex(" * string(rl) * "," * string(im) * ")"
 end
 function __julia_py_repr_character_1(obj)
-  return "r\"\"\"" * obj * "\"\"\""
+  # the result is passed to eval() in SoS, so no character of obj may appear in it
+  return "bytes.fromhex('" * bytes2hex(codeunits(obj)) * "').decode()"
 end
 function __julia_py_repr_dict_1(obj)
   val = collect(values(obj))
@@ -182,6 +184,12 @@ end
 '''
 
 
+def _julia_string(value):
+    """Return a Julia literal of ``value`` without interpolation"""
+    value = re.sub(r'[\\"$]', r'\\\g<0>', value)
+    return '"' + re.sub(r'[\x00-\x1f\x7f]', lambda x: f'\\x{ord(x.group()):02x}', value) + '"'
+
+
 class sos_Julia:
     background_color = '#ebd8eb'
     supported_kernels = {'Julia': ['julia-?.?']}
@@ -221,8 +229,7 @@ class sos_Julia:
         if isinstance(obj, (int, float)):
             return repr(obj)
         if isinstance(obj, str):
-            # Not using repr() here becasue of the problem of qoutes in Julia.
-            return '"""' + obj + '"""'
+            return _julia_string(obj)
         if isinstance(obj, complex):
             return 'complex(' + str(obj.real) + ',' + str(obj.imag) + ')'
         if isinstance(obj, Sequence):
@@ -232,7 +239,7 @@ class sos_Julia:
         if obj is None:
             return 'NaN'
         if isinstance(obj, dict):
-            return 'Dict(' + ','.join(f'"{x}" => {self._julia_repr(y)}' for x, y in obj.items()) + ')'
+            return 'Dict(' + ','.join(f'{_julia_string(str(x))} => {self._julia_repr(y)}' for x, y in obj.items()) + ')'
         if isinstance(obj, set):
             return 'Set([' + ','.join(self._julia_repr(x) for x in obj) + '])'
         if isinstance(obj, (numpy.intc, numpy.intp, numpy.int8, numpy.int16, numpy.int32, numpy.int64,\
@@ -290,12 +297,12 @@ class sos_Julia:
                 # double quoted.
             return 'Feather.read("' + feather_tmp_ + '")'
         if isinstance(obj, pandas.Series):
-            dat = list(obj.values)
-            ind = list(obj.index.values)
+            dat = obj.tolist()
+            ind = obj.index.tolist()
             ans = 'NamedArray(' + '[' + ','.join(self._julia_repr(x) for x in dat) + ']' + ',([' + ','.join(
                 self._julia_repr(y) for y in ind) + '],))'
-            return ans.replace("'", '"')
-        return repr(f'Unsupported datatype {short_repr(obj)}')
+            return ans
+        return _julia_string(f'Unsupported datatype {short_repr(obj)}')
 
     async def get_vars(self, names, as_var=None):
         for name in names:
@@ -329,12 +336,13 @@ class sos_Julia:
                 # dataframe, namedarray etc when Julia starts. Rather, we generate an error
                 # message if thosse packages are needed and "using" or "Add" them when needed.
                 #
-                py_repr = f'__julia_py_repr({item})'
-                response = self.sos_kernel.get_response(py_repr, ('execute_result',))[0][1]
-                expr = response['data']['text/plain']
+                # print the result, because the displayed value of a long string is truncated
+                py_repr = f'print(__julia_py_repr({item}))'
+                response = self.sos_kernel.get_response(py_repr, ('stream',), name=('stdout',))
+                expr = ''.join(msg['text'] for _, msg in response)
 
-                if expr.startswith('"SOS_JULIA_REQUIRE:'):
-                    package = expr.split(':')[1].rstrip('"')
+                if expr.startswith('SOS_JULIA_REQUIRE:'):
+                    package = expr.split(':')[1]
                     if not self.load(package):
                         break
                 else:
@@ -348,7 +356,7 @@ class sos_Julia:
                     # suppress flakes warning
                     read_dataframe
                 # evaluate as raw string to correctly handle \\ etc
-                res[as_var if as_var else item] = eval(eval(expr))
+                res[as_var if as_var else item] = eval(expr)
             except Exception as e:
                 self.sos_kernel.warn(f'Failed to evaluate {expr!r}: {e}')
                 return None
