@@ -20,6 +20,24 @@ def homogeneous_type(seq):
     return True if all(isinstance(x, first_type) for x in iseq) else False
 
 
+def write_feather(data, filename):
+    try:
+        from pyarrow import feather
+    except ImportError:
+        try:
+            import feather
+        except ImportError as e:
+            raise UsageError(
+                'The pyarrow or feather-format module is required to pass data as Julia Feather data.'
+            ) from e
+        try:
+            feather.write_dataframe(data, filename, version=1)
+        except TypeError:
+            feather.write_dataframe(data, filename)
+    else:
+        feather.write_feather(data, filename, version=1)
+
+
 julia_install_package = {
     'feather': r'''
 try
@@ -242,50 +260,26 @@ class sos_Julia:
         if isinstance(obj, numpy.float64):
             return 'Float64(' + obj + ')'
         if isinstance(obj, numpy.matrixlib.defmatrix.matrix):
-            try:
-                import feather
-            except ImportError as e:
-                raise UsageError('The feather-format module is required to pass numpy matrix as julia matrix(array)'
-                                 'See https://github.com/wesm/feather/tree/master/python for details.') from e
             feather_tmp_ = tempfile.NamedTemporaryFile(suffix='.feather', delete=False).name
-            try:
-                feather.write_dataframe(
-                    pandas.DataFrame(obj, columns=map(str, range(obj.shape[1]))), feather_tmp_, version=1)
-            except TypeError:
-                # earlier version of feather-format does not support parameter version
-                # V1 will be used in the old versin of feather anyway
-                feather.write_dataframe(pandas.DataFrame(obj, columns=map(str, range(obj.shape[1]))), feather_tmp_)
+            write_feather(pandas.DataFrame(obj, columns=map(str, range(obj.shape[1]))), feather_tmp_)
             return 'convert(Matrix, Feather.read("' + feather_tmp_ + '"))'
         if isinstance(obj, numpy.ndarray):
             return '[' + ','.join(self._julia_repr(x) for x in obj) + ']'
         if isinstance(obj, pandas.DataFrame):
-            try:
-                import feather
-            except ImportError as e:
-                raise UsageError('The feather-format module is required to pass pandas DataFrame as julia.DataFrames'
-                                 'See https://github.com/wesm/feather/tree/master/python for details.') from e
             feather_tmp_ = tempfile.NamedTemporaryFile(suffix='.feather', delete=False).name
             try:
                 data = obj.copy()
                 # Julia DataFrame does not have index
                 if not isinstance(data.index, pandas.RangeIndex):
                     self.sos_kernel.warn('Raw index is ignored because Julia DataFrame does not support raw index.')
-                try:
-                    feather.write_dataframe(data, feather_tmp_, version=1)
-                except TypeError:
-                    # earlier version of feather-format does not support parameter version
-                    feather.write_dataframe(data, feather_tmp_)
+                write_feather(data, feather_tmp_)
             except Exception:
                 # if data cannot be written, we try to manipulate data
                 # frame to have consistent types and try again
                 for c in data.columns:
                     if not homogeneous_type(data[c]):
                         data[c] = [str(x) for x in data[c]]
-                try:
-                    feather.write_dataframe(data, feather_tmp_, version=1)
-                except TypeError:
-                    # earlier version of feather-format does not support parameter version
-                    feather.write_dataframe(data, feather_tmp_)
+                write_feather(data, feather_tmp_)
                 # use {!r} for path because the string might contain c:\ which needs to be
                 # double quoted.
             return 'Feather.read("' + feather_tmp_ + '")'
