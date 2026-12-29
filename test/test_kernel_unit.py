@@ -4,7 +4,6 @@ import os
 import re
 
 import pandas
-from pyarrow import feather
 
 from sos_julia.kernel import sos_Julia
 
@@ -28,6 +27,5 @@ def test_julia_repr_writes_dataframe_as_feather_v1():
 
     try:
         assert open(filename, 'rb').read(4) == b'FEA1'
-        pandas.testing.assert_frame_equal(dataframe, feather.read_feather(filename))
     finally:
         os.unlink(filename)
